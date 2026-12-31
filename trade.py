@@ -87,7 +87,7 @@ def asset_map_from_config(cfg):
     m = {}
     for a in cfg.raw.get("assets", []):
         try:
-            m[int(a["asset"])] = str(a["name"]).upper()
+            m[int(a["ledgerId"])] = str(a["asset"]).upper()
         except Exception:
             continue
     return m

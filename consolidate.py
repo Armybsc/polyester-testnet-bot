@@ -71,7 +71,7 @@ async def main():
         asset_map = {}
         for a in cfg.raw.get("assets", []):
             try:
-                asset_map[int(a["asset"])] = str(a["name"]).upper()
+                asset_map[int(a["ledgerId"])] = str(a["asset"]).upper()
             except Exception:
                 continue
         asset_ids = {code: aid for aid, code in asset_map.items()}
