@@ -135,13 +135,14 @@ async def one_trip(client, asset_map, symbol_id, tick, step, min_notional, trip_
     if qty <= 0:
         return False
 
-    log(f"BUY {qty} {SYMBOL} @~{fmt_price(best_ask, tick)} (~${spend:.2f}) market IOC")
-    try:
-        await client.orders.create(
-            symbol=SYMBOL, side="buy", order_type="market", tif="ioc", qty=str(qty),
-        )
-    except Exception as e:
-        log(f"buy rejected: {str(e)[:160]}")
+    log(f"BUY post-only {qty} {SYMBOL} @~{fmt_price(best_bid, tick)} (~${spend:.2f})")
+    buy_key = await maker_fill(client, SYMBOL, "buy", qty, tick, "bids")
+    if buy_key is None:
+        log(f"{SYMBOL}: buy leg unfilled after requotes — releasing with IOC")
+        try:
+            await client.orders.create(symbol=SYMBOL, side="buy", order_type="market", tif="ioc", qty=str(qty))
+        except Exception as e:
+            log(f"buy IOC failed: {str(e)[:140]}")
         return False
 
     # Wait for the ledger to make the bought base available.
@@ -161,15 +162,49 @@ async def one_trip(client, asset_map, symbol_id, tick, step, min_notional, trip_
         log(f"{code}: bought but ledger never made it available — will reconcile")
         return False
 
-    log(f"SELL {sell_qty} {SYMBOL} market IOC")
-    try:
-        await client.orders.create(
-            symbol=SYMBOL, side="sell", order_type="market", tif="ioc", qty=str(sell_qty),
-        )
-    except Exception as e:
-        log(f"sell rejected: {str(e)[:160]} — will reconcile next session")
+    ob2 = await client.orderbook.get(symbol=SYMBOL, depth=1)
+    log(f"SELL post-only {sell_qty} {SYMBOL} @~{fmt_price(qd(ob2.asks[0].price), tick)}")
+    sell_key = await maker_fill(client, SYMBOL, "sell", sell_qty, tick, "asks")
+    if sell_key is None:
+        log(f"{SYMBOL}: sell leg unfilled after requotes — releasing with IOC")
+        try:
+            await client.orders.create(symbol=SYMBOL, side="sell", order_type="market", tif="ioc", qty=str(sell_qty))
+        except Exception as e:
+            log(f"sell IOC failed: {str(e)[:140]}")
         return False
     return True
+
+
+async def maker_fill(client, SYMBOL, side, qty, tick, book_side, tries=3, wait_s=45):
+    """Place post-only at best price, requote on market moves; None if unfilled."""
+    from polyester.models import OrderId
+    key = None
+    for attempt in range(tries):
+        ob = await client.orderbook.get(symbol=SYMBOL, depth=1)
+        levels = getattr(ob, book_side, None)
+        if not levels:
+            await asyncio.sleep(3)
+            continue
+        price = fmt_price(qd(levels[0].price), tick)
+        try:
+            created = await client.orders.create(
+                symbol=SYMBOL, side=side, order_type="limit", tif="gtc",
+                qty=str(qty), price=price, post_only=True,
+            )
+            key = created.order_key if hasattr(created, "order_key") else OrderId(created.order_id)
+        except Exception as e:
+            log(f"{SYMBOL} {side} quote rejected: {str(e)[:140]}")
+            await asyncio.sleep(3)
+            continue
+        filled = await wait_fill(client, key, wait_s)
+        if filled:
+            return key
+        try:
+            await client.orders.cancel(key=key, symbol=SYMBOL)
+        except Exception:
+            pass
+        key = None
+    return key
 
 
 async def portfolio_value(client, asset_map, pairs_symbols):
