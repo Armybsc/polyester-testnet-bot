@@ -29,7 +29,7 @@ import polyrest  # noqa: E402  (loads .env, validates credentials)
 
 from polyester import AsyncPolyester, POLYESTER_TESTNET_ENVIRONMENT  # noqa: E402
 
-SYMBOL = os.environ.get("TRADE_SYMBOL", "ETH-USDT")
+SYMBOL = os.environ.get("TRADE_SYMBOL", "SOL-USDT")  # ETH-USDT settlement stuck since 2026-12-18
 TRIP_PCT = Decimal(os.environ.get("TRIP_PCT", "0.125"))
 TRIP_CAP = Decimal(os.environ.get("TRIP_CAP_USD", "500"))
 TRIP_MIN = Decimal(os.environ.get("TRIP_MIN_USD", "40"))
