@@ -41,6 +41,26 @@ jobs:
           print("has whitespace/newline:", any(c.isspace() for c in p))
           EOF
 
+      - name: Differential test — official SDK status check
+        run: |
+          python - <<'EOF'
+          import asyncio, os
+          from polyester import AsyncPolyester, POLYESTER_TESTNET_ENVIRONMENT
+          async def main():
+              try:
+                  async with AsyncPolyester(
+                      environment=POLYESTER_TESTNET_ENVIRONMENT,
+                      api_key_id=os.environ["POLYESTER_API_KEY_ID"],
+                      api_private_key=os.environ["POLYESTER_API_PRIVATE_KEY"],
+                  ) as c:
+                      st = await c.daily_claims.get_status()
+                      print("SDK STATUS OK:", str(st)[:300])
+              except Exception as e:
+                  print("SDK FAILED:", type(e).__name__, str(e)[:400])
+                  raise SystemExit(1)
+          asyncio.run(main())
+          EOF
+
       - name: Claim daily faucet
         run: python claim.py
 
