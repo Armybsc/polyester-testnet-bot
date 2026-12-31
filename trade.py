@@ -206,8 +206,8 @@ async def main():
                 print(f"pair {sym} disabled — skipped"); continue
             markets[sym] = {
                 "symbol_id": pair.get("symbolId", pair.get("symbol_id")),
-                "tick": pair.get("tickSize"),
-                "step": pair.get("stepSize"),
+                "tick": qd(pair.get("tickSize") or 0),
+                "step": qd(pair.get("stepSize") or 0),
                 "min_notional": qd(pair.get("minNotionalQuote") or TRIP_MIN),
             }
             print(f"{sym}: tick={pair.get('tickSize')} step={pair.get('stepSize')} minNotional={pair.get('minNotionalQuote')}")
