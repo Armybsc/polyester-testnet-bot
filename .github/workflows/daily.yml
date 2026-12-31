@@ -69,7 +69,7 @@ jobs:
 
       - name: Trade session
         env:
-          TRIP_MIN_USD: "20"
+          TRIP_MIN_USD: "15"
           GUARD_PCT: "0.97"
           MAX_MINUTES: "45"
           MAX_TRIPS: "20"
