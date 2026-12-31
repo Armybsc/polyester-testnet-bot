@@ -120,6 +120,7 @@ async def one_trip(client, asset_map, symbol_id, tick, step, min_notional, trip_
         log("empty orderbook, skipping")
         return False
     best_ask = qd(ob.asks[0].price)
+    best_bid = qd(ob.bids[0].price)
 
     usdt = await usdt_balance(client, asset_map)
     if usdt <= CASH_FLOOR:
