@@ -66,7 +66,6 @@ async def main():
         await client.wait_for_catalogs()
         cfg = await client.market_data.get_spot_config()
         pairs = {p["symbol"]: p for p in cfg.raw["pairs"]}
-        assets = {a["symbol"]: a for a in cfg.raw.get("assets", cfg.raw.get("assetInfos", []))} if isinstance(cfg.raw, dict) else {}
         asset_ids = {}
         try:
             infos = await client.market_data.list_asset_info()
