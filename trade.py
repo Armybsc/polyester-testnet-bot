@@ -188,6 +188,50 @@ async def one_trip(client, asset_map, symbol_id, tick, step, min_notional, trip_
     return True
 
 
+async def portfolio_value(client, asset_map, pairs_symbols):
+    """USDT cash + market value of every held asset that has a X-USDT market."""
+    total = None
+    bals = await client.balances.list()
+    for b in bals.balances:
+        code = asset_map.get(b.asset_id, "")
+        amt = Decimal(b.available or "0") / Decimal(10) ** 18
+        if amt <= 0:
+            continue
+        if code == "USDT":
+            total = (total or Decimal(0)) + amt
+        elif f"{code}-USDT" in pairs_symbols:
+            ob = await client.orderbook.get(symbol=f"{code}-USDT", depth=1)
+            if ob.bids:
+                total = (total or Decimal(0)) + amt * qd(ob.bids[0].price)
+    return total if total is not None else Decimal(0)
+
+
+async def reconcile_positions(client, asset_map, symbols):
+    """Sell any leftover base holdings (from a previous session) via market IOC."""
+    bals = await client.balances.list()
+    sold = []
+    for b in bals.balances:
+        code = asset_map.get(b.asset_id, "")
+        if code == "USDT" or f"{code}-USDT" not in symbols:
+            continue
+        amt = Decimal(b.available or "0") / Decimal(10) ** 18
+        if amt <= 0:
+            continue
+        step = qd(next(p for p in _cfg_pairs if p["symbol"] == f"{code}-USDT").get("stepSize") or "1e-8")
+        qty = amt.quantize(step, rounding=ROUND_DOWN)
+        if qty <= 0:
+            continue
+        try:
+            await client.orders.create(
+                symbol=f"{code}-USDT", side="sell", order_type="market", tif="ioc", qty=str(qty),
+            )
+            log(f"reconcile: sold leftover {qty} {code}")
+            sold.append(code)
+        except Exception as e:
+            log(f"reconcile {code} failed: {str(e)[:150]}")
+    return sold
+
+
 async def main():
     async with AsyncPolyester(
         environment=POLYESTER_TESTNET_ENVIRONMENT,
@@ -215,17 +259,20 @@ async def main():
             print("no tradable pairs"); return 1
 
         asset_map = asset_map_from_config(cfg)
-        start_usdt = await usdt_balance(client, asset_map)
-        print(f"session start USDT={start_usdt}")
+        _cfg_pairs = cfg.raw["pairs"]
+        symbols_set = set(markets)
+        await reconcile_positions(client, asset_map, symbols_set)
+        start_equity = await portfolio_value(client, asset_map, symbols_set)
+        print(f"session start equity={start_equity} USDT")
         trips = 0
         session_end = time.time() + MAX_MINUTES * 60
-        trip_usd = min(TRIP_CAP, max(TRIP_MIN, start_usdt * TRIP_PCT))
+        trip_usd = min(TRIP_CAP, max(TRIP_MIN, start_equity * TRIP_PCT))
         syms = list(markets)
         i = 0
         while trips < MAX_TRIPS and time.time() < session_end:
-            now_usdt = await usdt_balance(client, asset_map)
-            if now_usdt < start_usdt * GUARD_PCT:
-                log(f"guard hit: USDT {now_usdt} < {start_usdt * GUARD_PCT:.2f} — stopping")
+            now_equity = await portfolio_value(client, asset_map, symbols_set)
+            if start_equity > 0 and now_equity < start_equity * GUARD_PCT:
+                log(f"guard hit: equity {now_equity} < {start_equity * GUARD_PCT:.2f} — stopping")
                 break
             sym = syms[i % len(syms)]
             i += 1
