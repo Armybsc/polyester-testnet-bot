@@ -64,8 +64,13 @@ jobs:
       - name: Claim daily faucet
         run: python claim.py
 
+      - name: Consolidate rewards into USDT
+        run: python consolidate.py
+
       - name: Trade session
         env:
+          TRIP_MIN_USD: "20"
+          GUARD_PCT: "0.97"
           MAX_MINUTES: "45"
           MAX_TRIPS: "20"
         run: python trade.py
