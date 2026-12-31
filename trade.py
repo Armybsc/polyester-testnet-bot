@@ -112,7 +112,7 @@ async def wait_fill(client, key, deadline_s):
     return False
 
 
-async def one_trip(client, symbol_id, tick, step, min_notional, trip_usd, SYMBOL=None):
+async def one_trip(client, asset_map, symbol_id, tick, step, min_notional, trip_usd, SYMBOL=None):
     if SYMBOL is None:
         SYMBOL = os.environ.get("TRADE_SYMBOL", "BTC-USDT")
     ob = await client.orderbook.get(symbol=SYMBOL, depth=1)
@@ -122,7 +122,7 @@ async def one_trip(client, symbol_id, tick, step, min_notional, trip_usd, SYMBOL
     best_bid = qd(ob.bids[0].price)
     best_ask = qd(ob.asks[0].price)
 
-    usdt = await usdt_balance(client)
+    usdt = await usdt_balance(client, asset_map)
     if usdt <= CASH_FLOOR:
         log(f"USDT {usdt} below cash floor {CASH_FLOOR} — stopping")
         return False
@@ -231,7 +231,7 @@ async def main():
             i += 1
             m = markets[sym]
             try:
-                ok = await one_trip(client, m["symbol_id"], m["tick"], m["step"], m["min_notional"], trip_usd / len(syms), sym)
+                ok = await one_trip(client, asset_map, m["symbol_id"], m["tick"], m["step"], m["min_notional"], trip_usd / len(syms), sym)
             except Exception as e:
                 log(f"{sym} trip error: {e}")
                 await asyncio.sleep(5)
