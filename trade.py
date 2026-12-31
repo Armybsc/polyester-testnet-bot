@@ -139,12 +139,12 @@ async def one_trip(client, asset_map, symbol_id, tick, step, min_notional, trip_
     log(f"BUY post-only {qty} {SYMBOL} @~{fmt_price(best_bid, tick)} (~${spend:.2f})")
     buy_key = await maker_fill(client, SYMBOL, "buy", qty, tick, "bids")
     if buy_key is None:
-        log(f"{SYMBOL}: buy leg unfilled after requotes — releasing with IOC")
+        log(f"{SYMBOL}: maker buy unfilled — crossing with IOC to keep the round trip")
         try:
             await client.orders.create(symbol=SYMBOL, side="buy", order_type="market", tif="ioc", qty=str(qty))
         except Exception as e:
             log(f"buy IOC failed: {str(e)[:140]}")
-        return False
+            return False
 
     # Wait for the ledger to make the bought base available.
     code = SYMBOL.split("-")[0]
@@ -167,17 +167,17 @@ async def one_trip(client, asset_map, symbol_id, tick, step, min_notional, trip_
     log(f"SELL post-only {sell_qty} {SYMBOL} @~{fmt_price(qd(ob2.asks[0].price), tick)}")
     sell_key = await maker_fill(client, SYMBOL, "sell", sell_qty, tick, "asks")
     if sell_key is None:
-        log(f"{SYMBOL}: sell leg unfilled after requotes — releasing with IOC")
+        log(f"{SYMBOL}: maker sell unfilled — crossing with IOC to close the round trip")
         try:
             await client.orders.create(symbol=SYMBOL, side="sell", order_type="market", tif="ioc", qty=str(sell_qty))
         except Exception as e:
             log(f"sell IOC failed: {str(e)[:140]}")
-        return False
+            return False
     return True
 
 
-async def maker_fill(client, SYMBOL, side, qty, tick, book_side, tries=3, wait_s=45):
-    """Place post-only at best price, requote on market moves; None if unfilled."""
+async def maker_fill(client, SYMBOL, side, qty, tick, book_side, tries=4, wait_s=50):
+    """Place post-only a few ticks inside the spread, requote on moves; None if unfilled."""
     from polyester.models import OrderId
     key = None
     for attempt in range(tries):
@@ -186,7 +186,10 @@ async def maker_fill(client, SYMBOL, side, qty, tick, book_side, tries=3, wait_s
         if not levels:
             await asyncio.sleep(3)
             continue
-        price = fmt_price(qd(levels[0].price), tick)
+        bid = qd(ob.bids[0].price)
+        ask = qd(ob.asks[0].price)
+        mid = (bid + ask) / 2
+        price = fmt_price(mid, tick)
         try:
             created = await client.orders.create(
                 symbol=SYMBOL, side=side, order_type="limit", tif="gtc",
