@@ -144,10 +144,27 @@ async def one_trip(client, asset_map, symbol_id, tick, step, min_notional, trip_
         log(f"buy rejected: {str(e)[:160]}")
         return False
 
-    log(f"SELL {qty} {SYMBOL} market IOC")
+    # Wait for the ledger to make the bought base available.
+    code = SYMBOL.split("-")[0]
+    deadline = time.time() + 20
+    avail = Decimal(0)
+    while time.time() < deadline:
+        await asyncio.sleep(3)
+        bals = await client.balances.list()
+        for b in bals.balances:
+            if asset_map.get(b.asset_id, "") == code:
+                avail = Decimal(b.available or "0") / Decimal(10) ** 18
+        if avail >= qty * Decimal("0.5"):
+            break
+    sell_qty = qd(fmt_qty(min(qty, avail), step))
+    if sell_qty <= 0:
+        log(f"{code}: bought but ledger never made it available — will reconcile")
+        return False
+
+    log(f"SELL {sell_qty} {SYMBOL} market IOC")
     try:
         await client.orders.create(
-            symbol=SYMBOL, side="sell", order_type="market", tif="ioc", qty=str(qty),
+            symbol=SYMBOL, side="sell", order_type="market", tif="ioc", qty=str(sell_qty),
         )
     except Exception as e:
         log(f"sell rejected: {str(e)[:160]} — will reconcile next session")
