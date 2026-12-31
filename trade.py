@@ -119,7 +119,6 @@ async def one_trip(client, asset_map, symbol_id, tick, step, min_notional, trip_
     if not ob.bids or not ob.asks:
         log("empty orderbook, skipping")
         return False
-    best_bid = qd(ob.bids[0].price)
     best_ask = qd(ob.asks[0].price)
 
     usdt = await usdt_balance(client, asset_map)
@@ -130,61 +129,29 @@ async def one_trip(client, asset_map, symbol_id, tick, step, min_notional, trip_
     if spend < TRIP_MIN:
         log(f"spend {spend} below minimum {TRIP_MIN} — stopping")
         return False
-    qty = (spend / best_bid).quantize(Decimal("1e-8"), rounding=ROUND_DOWN)
+    # Buy slightly above ask so the marketable limit crosses and fills fast.
+    qty = (spend / (best_ask * Decimal("1.001"))).quantize(Decimal("1e-8"), rounding=ROUND_DOWN)
     qty = qd(fmt_qty(qty, step))
     if qty <= 0:
         return False
 
-    # --- BUY leg (post-only at best bid)
-    buy_price = fmt_price(best_bid, tick)
-    log(f"BUY {qty} {SYMBOL} @ {buy_price} (~${spend:.2f})")
+    log(f"BUY {qty} {SYMBOL} @~{fmt_price(best_ask, tick)} (~${spend:.2f}) market IOC")
     try:
-        created = await client.orders.create(
-            symbol=SYMBOL, side="buy", order_type="limit", tif="gtc",
-            qty=str(qty), price=buy_price, post_only=True,
+        await client.orders.create(
+            symbol=SYMBOL, side="buy", order_type="market", tif="ioc", qty=str(qty),
         )
     except Exception as e:
-        log(f"buy rejected: {e}")
-        return False
-    buy_key = created.order_key if hasattr(created, "order_key") else getattr(created, "order_id", None)
-    from polyester.models import OrderId
-    if not hasattr(created, "order_key"):
-        buy_key = OrderId(created.order_id)
-    filled = await wait_fill(client, buy_key, FILL_TIMEOUT)
-    if not filled:
-        log("buy not filled — cancelling")
-        try:
-            await client.orders.cancel(key=buy_key, symbol=SYMBOL)
-        except Exception:
-            pass
+        log(f"buy rejected: {str(e)[:160]}")
         return False
 
-    # --- SELL leg (post-only at best ask, then crossing fallback)
-    sell_price = fmt_price(best_ask, tick)
-    log(f"SELL {qty} {SYMBOL} @ {sell_price}")
+    log(f"SELL {qty} {SYMBOL} market IOC")
     try:
-        created = await client.orders.create(
-            symbol=SYMBOL, side="sell", order_type="limit", tif="gtc",
-            qty=str(qty), price=sell_price, post_only=True,
+        await client.orders.create(
+            symbol=SYMBOL, side="sell", order_type="market", tif="ioc", qty=str(qty),
         )
-        from polyester.models import OrderId
-        sell_key = created.order_key if hasattr(created, "order_key") else OrderId(created.order_id)
-        filled = await wait_fill(client, sell_key, FILL_TIMEOUT)
-        if not filled:
-            await client.orders.cancel(key=sell_key, symbol=SYMBOL)
-            log("sell unfilled — releasing position with IOC")
-            await client.orders.create(
-                symbol=SYMBOL, side="sell", order_type="market", tif="ioc", qty=str(qty),
-            )
     except Exception as e:
-        log(f"sell leg error: {e} — trying market IOC")
-        try:
-            await client.orders.create(
-                symbol=SYMBOL, side="sell", order_type="market", tif="ioc", qty=str(qty),
-            )
-        except Exception as e2:
-            log(f"IOC also failed: {e2}")
-            return False
+        log(f"sell rejected: {str(e)[:160]} — will reconcile next session")
+        return False
     return True
 
 
