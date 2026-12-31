@@ -29,6 +29,18 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Diagnose key format (values are NOT printed)
+        run: |
+          python - <<'EOF'
+          import os
+          k = os.environ["POLYESTER_API_KEY_ID"].strip()
+          p = os.environ["POLYESTER_API_PRIVATE_KEY"].strip()
+          p2 = p[2:] if p.lower().startswith("0x") else p
+          print("key_id ok:", k.startswith("ak_"), "| key_id len:", len(k))
+          print("priv len (raw):", len(p), "| stripped 0x:", len(p2), "| is hex:", all(c in "0123456789abcdefABCDEF" for c in p2))
+          print("has whitespace/newline:", any(c.isspace() for c in p))
+          EOF
+
       - name: Claim daily faucet
         run: python claim.py
 
