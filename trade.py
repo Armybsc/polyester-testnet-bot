@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""trade.py — maker round-trip volume trading for Polyester Testnet.
+
+One trip = post-only limit BUY at best bid -> wait for fill ->
+post-only limit SELL at best ask -> wait for fill.
+Unfilled sell leg after FILL_TIMEOUT is released with a market IOC
+(small cut) so no position is left hanging.
+
+Env settings (all optional):
+  TRADE_SYMBOL    pair to trade          (default ETH-USDT)
+  TRIP_PCT        order = this share of USDT balance (default 0.125)
+  TRIP_CAP_USD    max notional per order (default 500)
+  TRIP_MIN_USD    min notional per order (default 40)
+  MAX_TRIPS       trips per session      (default 20)
+  MAX_MINUTES     session length         (default 30)
+  FILL_TIMEOUT    seconds to wait per leg (default 75)
+  GUARD_PCT       stop if USDT drops this far below session start (default 0.95)
+  CASH_FLOOR      USDT never to spend    (default 50)
+"""
+
+import asyncio
+import os
+import sys
+import time
+from decimal import Decimal, ROUND_DOWN
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import polyrest  # noqa: E402  (loads .env, validates credentials)
+
+from polyester import AsyncPolyester, POLYESTER_TESTNET_ENVIRONMENT  # noqa: E402
+
+SYMBOL = os.environ.get("TRADE_SYMBOL", "ETH-USDT")
+TRIP_PCT = Decimal(os.environ.get("TRIP_PCT", "0.125"))
+TRIP_CAP = Decimal(os.environ.get("TRIP_CAP_USD", "500"))
+TRIP_MIN = Decimal(os.environ.get("TRIP_MIN_USD", "40"))
+MAX_TRIPS = int(os.environ.get("MAX_TRIPS", "20"))
+MAX_MINUTES = float(os.environ.get("MAX_MINUTES", "30"))
+FILL_TIMEOUT = float(os.environ.get("FILL_TIMEOUT", "75"))
+GUARD_PCT = Decimal(os.environ.get("GUARD_PCT", "0.95"))
+CASH_FLOOR = Decimal(os.environ.get("CASH_FLOOR", "50"))
+
+log = lambda *a: print(f"[trade {time.strftime('%H:%M:%S')}]", *a, flush=True)
+
+
+def qd(v):
+    return Decimal(str(v))
+
+
+def fmt_qty(qty, step):
+    if not step or step <= 0:
+        return str(qty)
+    return str(qd(qty).quantize(qd(step), rounding=ROUND_DOWN))
+
+
+def fmt_price(price, tick):
+    if not tick or tick <= 0:
+        return str(price)
+    return str(qd(price).quantize(qd(tick), rounding=ROUND_DOWN))
+
+
+async def usdt_balance(client):
+    bals = await client.balances.list()
+    for b in bals.balances if hasattr(bals, "balances") else bals:
+        code = getattr(b, "asset_code", None) or getattr(b, "assetCode", None) or getattr(b, "code", "")
+        if str(code).upper() == "USDT":
+            return qd(getattr(b, "available", None) or getattr(b, "available_balance", 0) or 0)
+    return Decimal(0)
+
+
+async def wait_fill(client, key, deadline_s):
+    loop_deadline = time.time() + deadline_s
+    while time.time() < loop_deadline:
+        try:
+            res = await client.orders.wait_for_order_trades_complete(key=key, timeout=5.0)
+            order = getattr(res, "order", None)
+            if order is not None:
+                status = str(getattr(order, "status", "")).upper()
+                filled = qd(getattr(order, "filled_base_qty", None) or getattr(order, "filledQty", 0) or 0)
+                if filled > 0 and status in ("FILLED", "CLOSED", "DONE"):
+                    return True
+                if status in ("CANCELED", "CANCELLED", "REJECTED", "EXPIRED"):
+                    return filled > 0
+        except Exception:
+            pass
+        await asyncio.sleep(2)
+    return False
+
+
+async def one_trip(client, symbol_id, tick, step, min_notional, trip_usd):
+    ob = await client.orderbook.get(symbol=SYMBOL, depth=1)
+    if not ob.bids or not ob.asks:
+        log("empty orderbook, skipping")
+        return False
+    best_bid = qd(ob.bids[0].price)
+    best_ask = qd(ob.asks[0].price)
+
+    usdt = await usdt_balance(client)
+    if usdt <= CASH_FLOOR:
+        log(f"USDT {usdt} below cash floor {CASH_FLOOR} — stopping")
+        return False
+    spend = min(trip_usd, usdt - CASH_FLOOR)
+    if spend < TRIP_MIN:
+        log(f"spend {spend} below minimum {TRIP_MIN} — stopping")
+        return False
+    qty = (spend / best_bid).quantize(Decimal("1e-8"), rounding=ROUND_DOWN)
+    qty = qd(fmt_qty(qty, step))
+    if qty <= 0:
+        return False
+
+    # --- BUY leg (post-only at best bid)
+    buy_price = fmt_price(best_bid, tick)
+    log(f"BUY {qty} {SYMBOL} @ {buy_price} (~${spend:.2f})")
+    try:
+        created = await client.orders.create(
+            symbol=SYMBOL, side="buy", order_type="limit", tif="gtc",
+            qty=str(qty), price=buy_price, post_only=True,
+        )
+    except Exception as e:
+        log(f"buy rejected: {e}")
+        return False
+    buy_key = created.order_key if hasattr(created, "order_key") else getattr(created, "order_id", None)
+    from polyester.models import OrderId
+    if not hasattr(created, "order_key"):
+        buy_key = OrderId(created.order_id)
+    filled = await wait_fill(client, buy_key, FILL_TIMEOUT)
+    if not filled:
+        log("buy not filled — cancelling")
+        try:
+            await client.orders.cancel(key=buy_key, symbol=SYMBOL)
+        except Exception:
+            pass
+        return False
+
+    # --- SELL leg (post-only at best ask, then crossing fallback)
+    sell_price = fmt_price(best_ask, tick)
+    log(f"SELL {qty} {SYMBOL} @ {sell_price}")
+    try:
+        created = await client.orders.create(
+            symbol=SYMBOL, side="sell", order_type="limit", tif="gtc",
+            qty=str(qty), price=sell_price, post_only=True,
+        )
+        from polyester.models import OrderId
+        sell_key = created.order_key if hasattr(created, "order_key") else OrderId(created.order_id)
+        filled = await wait_fill(client, sell_key, FILL_TIMEOUT)
+        if not filled:
+            await client.orders.cancel(key=sell_key, symbol=SYMBOL)
+            log("sell unfilled — releasing position with IOC")
+            await client.orders.create(
+                symbol=SYMBOL, side="sell", order_type="market", tif="ioc", qty=str(qty),
+            )
+    except Exception as e:
+        log(f"sell leg error: {e} — trying market IOC")
+        try:
+            await client.orders.create(
+                symbol=SYMBOL, side="sell", order_type="market", tif="ioc", qty=str(qty),
+            )
+        except Exception as e2:
+            log(f"IOC also failed: {e2}")
+            return False
+    return True
+
+
+async def main():
+    async with AsyncPolyester(
+        environment=POLYESTER_TESTNET_ENVIRONMENT,
+        api_key_id=os.environ.get("POLYESTER_API_KEY_ID") or "",
+        api_private_key=os.environ.get("POLYESTER_API_PRIVATE_KEY") or "",
+    ) as client:
+        await client.wait_for_catalogs()
+        cfg = await client.market_data.get_spot_config()
+        pair = next((p for p in cfg.raw["pairs"] if p["symbol"] == SYMBOL), None)
+        if not pair:
+            print(f"pair {SYMBOL} not found"); return 1
+        symbol_id = pair["symbolId"] if "symbolId" in pair else pair.get("symbol_id")
+        tick, step = pair.get("tickSize"), pair.get("stepSize")
+        min_notional = qd(pair.get("minNotionalQuote") or TRIP_MIN)
+        print(f"{SYMBOL}: tick={tick} step={step} minNotional={min_notional}")
+
+        start_usdt = await usdt_balance(client)
+        print(f"session start USDT={start_usdt}")
+        trips = 0
+        session_end = time.time() + MAX_MINUTES * 60
+        trip_usd = min(TRIP_CAP, max(TRIP_MIN, start_usdt * TRIP_PCT))
+        while trips < MAX_TRIPS and time.time() < session_end:
+            now_usdt = await usdt_balance(client)
+            if now_usdt < start_usdt * GUARD_PCT:
+                log(f"guard hit: USDT {now_usdt} < {start_usdt * GUARD_PCT:.2f} — stopping")
+                break
+            try:
+                ok = await one_trip(client, symbol_id, tick, step, min_notional, trip_usd)
+            except Exception as e:
+                log(f"trip error: {e}")
+                await asyncio.sleep(5)
+                ok = False
+            if ok:
+                trips += 1
+            else:
+                await asyncio.sleep(10)
+        print(f"session done: {trips} trips")
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()) or 0)
