@@ -1,0 +1,39 @@
+name: Daily claim & trade
+
+on:
+  schedule:
+    - cron: "0 1 * * *" # 01:00 UTC = 09:00 WIB
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-claim-trade
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      POLYESTER_API_KEY_ID: ${{ secrets.POLYESTER_API_KEY_ID }}
+      POLYESTER_API_PRIVATE_KEY: ${{ secrets.POLYESTER_API_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Claim daily faucet
+        run: python claim.py
+
+      - name: Trade session
+        env:
+          MAX_MINUTES: "45"
+          MAX_TRIPS: "20"
+        run: python trade.py
