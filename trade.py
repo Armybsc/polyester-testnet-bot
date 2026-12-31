@@ -44,6 +44,11 @@ log = lambda *a: print(f"[trade {time.strftime('%H:%M:%S')}]", *a, flush=True)
 
 
 def qd(v):
+    if hasattr(v, "as_decimal"):
+        try:
+            return v.as_decimal()
+        except Exception:
+            pass
     if hasattr(v, "scaled") and hasattr(v, "scale"):
         return Decimal(int(v.scaled)) / (Decimal(10) ** int(v.scale))
     if hasattr(v, "amount") and not isinstance(v, Decimal):
@@ -68,13 +73,24 @@ def fmt_price(price, tick):
     return str(qd(price).quantize(qd(tick), rounding=ROUND_DOWN))
 
 
-async def usdt_balance(client):
+async def usdt_balance(client, asset_map=None):
     bals = await client.balances.list()
-    for b in bals.balances if hasattr(bals, "balances") else bals:
-        code = getattr(b, "asset_code", None) or getattr(b, "assetCode", None) or getattr(b, "code", "")
-        if str(code).upper() == "USDT":
-            return qd(getattr(b, "available", None) or getattr(b, "available_balance", 0) or 0)
-    return Decimal(0)
+    total = Decimal(0)
+    for b in bals.balances:
+        code = (asset_map or {}).get(b.asset_id, "")
+        if code == "USDT":
+            total += Decimal(b.available or "0") / Decimal(10) ** 18
+    return total
+
+
+def asset_map_from_config(cfg):
+    m = {}
+    for a in cfg.raw.get("assets", []):
+        try:
+            m[int(a["asset"])] = str(a["name"]).upper()
+        except Exception:
+            continue
+    return m
 
 
 async def wait_fill(client, key, deadline_s):
@@ -198,7 +214,8 @@ async def main():
         if not markets:
             print("no tradable pairs"); return 1
 
-        start_usdt = await usdt_balance(client)
+        asset_map = asset_map_from_config(cfg)
+        start_usdt = await usdt_balance(client, asset_map)
         print(f"session start USDT={start_usdt}")
         trips = 0
         session_end = time.time() + MAX_MINUTES * 60
@@ -206,7 +223,7 @@ async def main():
         syms = list(markets)
         i = 0
         while trips < MAX_TRIPS and time.time() < session_end:
-            now_usdt = await usdt_balance(client)
+            now_usdt = await usdt_balance(client, asset_map)
             if now_usdt < start_usdt * GUARD_PCT:
                 log(f"guard hit: USDT {now_usdt} < {start_usdt * GUARD_PCT:.2f} — stopping")
                 break

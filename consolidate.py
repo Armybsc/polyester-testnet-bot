@@ -27,11 +27,25 @@ log = lambda *a: print("[consolidate]", *a, flush=True)
 
 
 def qd(v):
+    if hasattr(v, "as_decimal"):
+        try:
+            return v.as_decimal()
+        except Exception:
+            pass
     if hasattr(v, "scaled") and hasattr(v, "scale"):
         return Decimal(int(v.scaled)) / (Decimal(10) ** int(v.scale))
     if hasattr(v, "amount") and not isinstance(v, Decimal):
         return qd(v.amount)
     return Decimal(str(v))
+
+
+async def get_balances(client, asset_map):
+    bals = await client.balances.list()
+    out = {}
+    for b in bals.balances:
+        code = asset_map.get(b.asset_id, f"asset{b.asset_id}")
+        out[code] = Decimal(b.available or "0") / Decimal(10) ** 18
+    return out
 
 
 async def get_balances(client):
@@ -66,15 +80,15 @@ async def main():
         await client.wait_for_catalogs()
         cfg = await client.market_data.get_spot_config()
         pairs = {p["symbol"]: p for p in cfg.raw["pairs"]}
-        asset_ids = {}
-        try:
-            infos = await client.market_data.list_asset_info()
-            for a in (getattr(infos, "asset_infos", None) or infos):
-                asset_ids[str(getattr(a, "code", "") or getattr(a, "asset_code", "")).upper()] = getattr(a, "asset_id", None) or getattr(a, "id", None)
-        except Exception as e:
-            log(f"asset info unavailable ({e}) — dust conversion disabled, using market sells")
+        asset_map = {}
+        for a in cfg.raw.get("assets", []):
+            try:
+                asset_map[int(a["asset"])] = str(a["name"]).upper()
+            except Exception:
+                continue
+        asset_ids = {code: aid for aid, code in asset_map.items()}
 
-        bals = await get_balances(client)
+        bals = await get_balances(client, asset_map)
         log("balances: " + ", ".join(f"{k}={v}" for k, v in sorted(bals.items())))
 
         # value each asset
@@ -137,7 +151,7 @@ async def main():
             elif not done:
                 skipped.append(f"{code} (no route)")
 
-        final = await get_balances(client)
+        final = await get_balances(client, asset_map)
         log(f"done. converted: {converted or 'none'} · skipped: {skipped or 'none'}")
         log("balances now: " + ", ".join(f"{k}={v}" for k, v in sorted(final.items())))
         return 0
