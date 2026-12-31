@@ -29,7 +29,8 @@ import polyrest  # noqa: E402  (loads .env, validates credentials)
 
 from polyester import AsyncPolyester, POLYESTER_TESTNET_ENVIRONMENT  # noqa: E402
 
-SYMBOL = os.environ.get("TRADE_SYMBOL", "SOL-USDT")  # ETH-USDT settlement stuck since 2026-12-18
+SYMBOL = os.environ.get("TRADE_SYMBOL", "")  # legacy single-pair override
+SYMBOLS = [s.strip().upper() for s in os.environ.get("TRADE_SYMBOLS", SYMBOL or "BTC-USDT,ZEC-USDT,DOGE-USDT").split(",") if s.strip()]
 TRIP_PCT = Decimal(os.environ.get("TRIP_PCT", "0.125"))
 TRIP_CAP = Decimal(os.environ.get("TRIP_CAP_USD", "500"))
 TRIP_MIN = Decimal(os.environ.get("TRIP_MIN_USD", "40"))
@@ -86,7 +87,9 @@ async def wait_fill(client, key, deadline_s):
     return False
 
 
-async def one_trip(client, symbol_id, tick, step, min_notional, trip_usd):
+async def one_trip(client, symbol_id, tick, step, min_notional, trip_usd, SYMBOL=None):
+    if SYMBOL is None:
+        SYMBOL = os.environ.get("TRADE_SYMBOL", "BTC-USDT")
     ob = await client.orderbook.get(symbol=SYMBOL, depth=1)
     if not ob.bids or not ob.asks:
         log("empty orderbook, skipping")
@@ -168,28 +171,43 @@ async def main():
     ) as client:
         await client.wait_for_catalogs()
         cfg = await client.market_data.get_spot_config()
-        pair = next((p for p in cfg.raw["pairs"] if p["symbol"] == SYMBOL), None)
-        if not pair:
-            print(f"pair {SYMBOL} not found"); return 1
-        symbol_id = pair["symbolId"] if "symbolId" in pair else pair.get("symbol_id")
-        tick, step = pair.get("tickSize"), pair.get("stepSize")
-        min_notional = qd(pair.get("minNotionalQuote") or TRIP_MIN)
-        print(f"{SYMBOL}: tick={tick} step={step} minNotional={min_notional}")
+        markets = {}
+        for sym in SYMBOLS:
+            pair = next((p for p in cfg.raw["pairs"] if p["symbol"] == sym), None)
+            if not pair:
+                print(f"pair {sym} not found — skipped"); continue
+            status = pair.get("status", "")
+            if "DISABLED" in str(status):
+                print(f"pair {sym} disabled — skipped"); continue
+            markets[sym] = {
+                "symbol_id": pair.get("symbolId", pair.get("symbol_id")),
+                "tick": pair.get("tickSize"),
+                "step": pair.get("stepSize"),
+                "min_notional": qd(pair.get("minNotionalQuote") or TRIP_MIN),
+            }
+            print(f"{sym}: tick={pair.get('tickSize')} step={pair.get('stepSize')} minNotional={pair.get('minNotionalQuote')}")
+        if not markets:
+            print("no tradable pairs"); return 1
 
         start_usdt = await usdt_balance(client)
         print(f"session start USDT={start_usdt}")
         trips = 0
         session_end = time.time() + MAX_MINUTES * 60
         trip_usd = min(TRIP_CAP, max(TRIP_MIN, start_usdt * TRIP_PCT))
+        syms = list(markets)
+        i = 0
         while trips < MAX_TRIPS and time.time() < session_end:
             now_usdt = await usdt_balance(client)
             if now_usdt < start_usdt * GUARD_PCT:
                 log(f"guard hit: USDT {now_usdt} < {start_usdt * GUARD_PCT:.2f} — stopping")
                 break
+            sym = syms[i % len(syms)]
+            i += 1
+            m = markets[sym]
             try:
-                ok = await one_trip(client, symbol_id, tick, step, min_notional, trip_usd)
+                ok = await one_trip(client, m["symbol_id"], m["tick"], m["step"], m["min_notional"], trip_usd / len(syms), sym)
             except Exception as e:
-                log(f"trip error: {e}")
+                log(f"{sym} trip error: {e}")
                 await asyncio.sleep(5)
                 ok = False
             if ok:
