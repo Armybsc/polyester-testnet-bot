@@ -44,7 +44,16 @@ log = lambda *a: print(f"[trade {time.strftime('%H:%M:%S')}]", *a, flush=True)
 
 
 def qd(v):
+    if hasattr(v, "scaled") and hasattr(v, "scale"):
+        return Decimal(int(v.scaled)) / (Decimal(10) ** int(v.scale))
+    if hasattr(v, "amount") and not isinstance(v, Decimal):
+        return qd(v.amount)
     return Decimal(str(v))
+
+
+def to_amount(v):
+    """Normalize AssetAmount/primitives to a plain Decimal."""
+    return qd(v)
 
 
 def fmt_qty(qty, step):

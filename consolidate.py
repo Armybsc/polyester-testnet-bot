@@ -27,6 +27,10 @@ log = lambda *a: print("[consolidate]", *a, flush=True)
 
 
 def qd(v):
+    if hasattr(v, "scaled") and hasattr(v, "scale"):
+        return Decimal(int(v.scaled)) / (Decimal(10) ** int(v.scale))
+    if hasattr(v, "amount") and not isinstance(v, Decimal):
+        return qd(v.amount)
     return Decimal(str(v))
 
 
