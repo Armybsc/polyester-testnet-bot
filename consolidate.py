@@ -48,18 +48,6 @@ async def get_balances(client, asset_map):
     return out
 
 
-async def get_balances(client):
-    bals = await client.balances.list()
-    items = getattr(bals, "balances", None) or bals
-    out = {}
-    for b in items:
-        code = str(getattr(b, "asset_code", None) or getattr(b, "assetCode", None) or getattr(b, "code", "")).upper()
-        amt = getattr(b, "available", None)
-        if amt is None:
-            amt = getattr(b, "available_balance", None) or 0
-        out[code] = qd(amt)
-    return out
-
 
 async def price_of(client, symbol):
     try:
