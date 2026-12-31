@@ -212,21 +212,27 @@ async def maker_fill(client, SYMBOL, side, qty, tick, book_side, tries=4, wait_s
 
 
 async def portfolio_value(client, asset_map, pairs_symbols):
-    """USDT cash + market value of every held asset that has a X-USDT market."""
-    total = None
-    bals = await client.balances.list()
-    for b in bals.balances:
-        code = asset_map.get(b.asset_id, "")
-        amt = Decimal(b.available or "0") / Decimal(10) ** 18
-        if amt <= 0:
-            continue
-        if code == "USDT":
-            total = (total or Decimal(0)) + amt
-        elif f"{code}-USDT" in pairs_symbols:
-            ob = await client.orderbook.get(symbol=f"{code}-USDT", depth=1)
-            if ob.bids:
-                total = (total or Decimal(0)) + amt * qd(ob.bids[0].price)
-    return total if total is not None else Decimal(0)
+    """USDT cash + market value of held assets; reads twice and takes the max
+    to ride out ledger settlement races."""
+    best = None
+    for _ in range(2):
+        total = None
+        bals = await client.balances.list()
+        for b in bals.balances:
+            code = asset_map.get(b.asset_id, "")
+            amt = Decimal(b.available or "0") / Decimal(10) ** 18
+            if amt <= 0:
+                continue
+            if code == "USDT":
+                total = (total or Decimal(0)) + amt
+            elif f"{code}-USDT" in pairs_symbols:
+                ob = await client.orderbook.get(symbol=f"{code}-USDT", depth=1)
+                if ob.bids:
+                    total = (total or Decimal(0)) + amt * qd(ob.bids[0].price)
+        if total is not None:
+            best = total if best is None else max(best, total)
+        await asyncio.sleep(5)
+    return best if best is not None else Decimal(0)
 
 
 async def reconcile_positions(client, asset_map, symbols):
@@ -308,6 +314,7 @@ async def main():
                 ok = False
             if ok:
                 trips += 1
+                await asyncio.sleep(10)  # let the ledger settle before measuring equity
             else:
                 await asyncio.sleep(10)
         print(f"session done: {trips} trips")
