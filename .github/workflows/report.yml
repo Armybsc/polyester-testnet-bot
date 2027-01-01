@@ -20,3 +20,5 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python volume_report.py
+        env:
+          DAYS_BACK: "1"
