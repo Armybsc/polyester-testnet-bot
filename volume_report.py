@@ -6,7 +6,7 @@ import os
 import sys
 import time
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -34,7 +34,9 @@ async def main():
 
         hist = await client.orders.list_history(limit=500)
         orders = getattr(hist, "orders", None) or hist
-        today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        days_back = int(os.environ.get("DAYS_BACK", "0"))
+        target = datetime.now(timezone.utc) - timedelta(days=days_back)
+        today_utc = target.strftime("%Y-%m-%d")
         per_pair = defaultdict(Decimal)
         fills_count = defaultdict(int)
         for o in orders:
