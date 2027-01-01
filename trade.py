@@ -235,7 +235,7 @@ async def portfolio_value(client, asset_map, pairs_symbols):
     return best if best is not None else Decimal(0)
 
 
-async def reconcile_positions(client, asset_map, symbols):
+async def reconcile_positions(client, asset_map, symbols, cfg_pairs):
     """Sell any leftover base holdings (from a previous session) via market IOC."""
     bals = await client.balances.list()
     sold = []
@@ -246,7 +246,7 @@ async def reconcile_positions(client, asset_map, symbols):
         amt = Decimal(b.available or "0") / Decimal(10) ** 18
         if amt <= 0:
             continue
-        step = qd(next(p for p in _cfg_pairs if p["symbol"] == f"{code}-USDT").get("stepSize") or "1e-8")
+        step = qd(next(p for p in cfg_pairs if p["symbol"] == f"{code}-USDT").get("stepSize") or "1e-8")
         qty = amt.quantize(step, rounding=ROUND_DOWN)
         if qty <= 0:
             continue
@@ -288,9 +288,8 @@ async def main():
             print("no tradable pairs"); return 1
 
         asset_map = asset_map_from_config(cfg)
-        _cfg_pairs = cfg.raw["pairs"]
         symbols_set = set(markets)
-        await reconcile_positions(client, asset_map, symbols_set)
+        await reconcile_positions(client, asset_map, symbols_set, cfg.raw["pairs"])
         start_equity = await portfolio_value(client, asset_map, symbols_set)
         print(f"session start equity={start_equity} USDT")
         trips = 0
