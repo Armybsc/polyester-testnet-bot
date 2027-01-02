@@ -2,7 +2,7 @@ name: Daily claim & trade
 
 on:
   schedule:
-    - cron: "0 1 * * *" # 01:00 UTC = 09:00 WIB
+    - cron: "0 1,4,7,10 * * *" # 08:00, 11:00, 14:00, 17:00 WIB (01:00 UTC = 09:00 WIB claim)
   workflow_dispatch: {}
 
 permissions:
@@ -69,8 +69,10 @@ jobs:
 
       - name: Trade session
         env:
-          TRIP_MIN_USD: "15"
+          TRIP_MIN_USD: "50"
+          TRIP_PCT: "0.25"
+          TRIP_CAP_USD: "250"
           GUARD_PCT: "0.97"
-          MAX_MINUTES: "45"
-          MAX_TRIPS: "20"
+          MAX_TRIPS: "40"
+          MAX_MINUTES: "160"
         run: python trade.py
